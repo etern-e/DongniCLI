@@ -1,0 +1,165 @@
+# Dongnipp（LCX.Dongnipp）自动打包工作流
+# 触发：推送到默认/开发分支、打 v* 标签、手动运行。
+# 产物：多 RID 自包含 CLI、SDK NuGet 包、源码压缩包；标签提交可自动归档到 GitHub Release。
+# 署名：刘晨翔（LCX）
+name: build-release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - 'feat/**'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-cli:
+    name: 发布 CLI（${{ matrix.rid }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            runner: windows-latest
+            archive: Dongnipp-win-x64
+          - rid: linux-x64
+            runner: ubuntu-latest
+            archive: Dongnipp-linux-x64
+          - rid: osx-arm64
+            runner: macos-latest
+            archive: Dongnipp-osx-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: 恢复依赖
+        run: dotnet restore Dongnipp.sln
+
+      - name: 发布自包含单文件程序
+        run: >
+          dotnet publish Dongnipp-CLI/Dongnipp.CLI.csproj
+          -c Release
+          -r ${{ matrix.rid }}
+          --self-contained true
+          -o dist/${{ matrix.rid }}
+
+      - name: 统一 Windows 可执行文件名
+        shell: pwsh
+        if: matrix.rid == 'win-x64'
+        run: |
+          if (Test-Path "dist/${{ matrix.rid }}/Dongnipp.CLI.exe") {
+            Move-Item -Force "dist/${{ matrix.rid }}/Dongnipp.CLI.exe" "dist/${{ matrix.rid }}/Dongnipp.exe"
+          }
+
+      - name: 清理调试符号与文档
+        shell: pwsh
+        run: |
+          Remove-Item -Force -ErrorAction SilentlyContinue "dist/${{ matrix.rid }}/*.pdb"
+          Remove-Item -Force -ErrorAction SilentlyContinue "dist/${{ matrix.rid }}/*.xml"
+
+      - name: 打包归档
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/${{ matrix.rid }}/*" -DestinationPath "${{ matrix.archive }}.zip" -Force
+
+      - name: 上传 CLI 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.rid }}
+          path: ${{ matrix.archive }}.zip
+          retention-days: 30
+
+  pack-sdk:
+    name: 打包 SDK NuGet
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: 打包 NuGet
+        run: dotnet pack Dongnipp.csproj -c Release -o dist/nupkg
+
+      - name: 上传 NuGet 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-nupkg
+          path: dist/nupkg/*.nupkg
+          retention-days: 30
+
+  pack-source:
+    name: 打包源码
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 创建源码压缩包
+        run: |
+          zip -r Dongnipp-source.zip . \
+            -x '*/bin/*' \
+            -x '*/obj/*' \
+            -x 'dist/*' \
+            -x '.git/*' \
+            -x '*.user'
+
+      - name: 上传源码产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: Dongnipp-source.zip
+          retention-days: 30
+
+  release:
+    name: 归档 GitHub Release
+    needs:
+      - publish-cli
+      - pack-sdk
+      - pack-source
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 下载 CLI 产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: app-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: 下载 SDK 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: sdk-nupkg
+          path: release-assets
+
+      - name: 下载源码产物
+        uses: actions/download-artifact@v4
+        with:
+          name: source
+          path: release-assets
+
+      - name: 创建并发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/**
+          generate_release_notes: true
+          fail_on_unmatched_files: true

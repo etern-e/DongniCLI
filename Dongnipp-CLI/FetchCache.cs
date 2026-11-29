@@ -141,7 +141,7 @@ internal static class FetchCache
     }
 
     public static void Put(string key, string examId, int courseId, string paperId, string number,
-        string questionId, QuestionDetail detail)
+        string questionId, QuestionDetail detail, string? examName = null, string? courseName = null)
     {
         if (!Enabled)
         {
@@ -149,11 +149,14 @@ internal static class FetchCache
         }
 
         EnsureLoaded();
+        CacheEntry old = Entries.TryGetValue(key, out CacheEntry? existing) ? existing : new CacheEntry { Key = key };
         Entries[key] = new CacheEntry
         {
             Key = key,
             ExamId = examId,
+            ExamName = string.IsNullOrWhiteSpace(examName) ? old.ExamName : examName,
             CourseId = courseId,
+            CourseName = string.IsNullOrWhiteSpace(courseName) ? old.CourseName : courseName,
             PaperId = paperId,
             Number = number,
             QuestionId = questionId,
@@ -193,6 +196,66 @@ internal static class FetchCache
         }
 
         Entries[key] = entry;
+    }
+
+    /// <summary>列出本地已有完整题目的考试，供联网失败时离线选择。</summary>
+    public static List<CachedExamSummary> ListCachedExams()
+    {
+        EnsureLoaded();
+        return Entries.Values
+            .Where(e => e.Complete && e.Detail is not null)
+            .GroupBy(e => e.ExamId, StringComparer.Ordinal)
+            .Select(g => new CachedExamSummary
+            {
+                ExamId = g.Key,
+                ExamName = g.Select(e => e.ExamName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? g.Key,
+                CourseNames = g.Where(e => !string.IsNullOrWhiteSpace(e.CourseName))
+                    .Select(e => e.CourseName!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList(),
+                QuestionCount = g.Count()
+            })
+            .OrderBy(e => e.ExamName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>从缓存重建错题行：缺少作答/得分数据，离线生成时仅保留题干、答案与解析。</summary>
+    public static List<WrongRow> BuildOfflineRows(string examId)
+    {
+        EnsureLoaded();
+        List<WrongRow> rows = [];
+
+        foreach (CacheEntry entry in Entries.Values)
+        {
+            if (!entry.Complete || entry.Detail is null || entry.ExamId != examId)
+            {
+                continue;
+            }
+
+            rows.Add(new WrongRow
+            {
+                CourseId = entry.CourseId,
+                Course = string.IsNullOrWhiteSpace(entry.CourseName) ? $"科目 {entry.CourseId}" : entry.CourseName,
+                Number = entry.Number,
+                StructureNumber = entry.Number,
+                QuestionId = entry.QuestionId,
+                PaperId = entry.PaperId,
+                TypeName = string.Empty,
+                MyAnswer = string.Empty,
+                CorrectAnswer = entry.Detail.AnswerSummary,
+                Score = 0,
+                FullMark = 0,
+                IsObjective = false,
+                IsWrong = false,
+                Stem = entry.Detail.StemText,
+                Detail = entry.Detail
+            });
+        }
+
+        return rows
+            .OrderBy(r => r.CourseId)
+            .ThenBy(r => r.Number, StringComparer.Ordinal)
+            .ToList();
     }
 
     public static void Flush()
@@ -372,11 +435,21 @@ internal sealed class CacheBackup
     public List<CacheEntry>? Entries { get; set; } = [];
 }
 
+internal sealed class CachedExamSummary
+{
+    public string ExamId { get; set; } = string.Empty;
+    public string ExamName { get; set; } = string.Empty;
+    public List<string> CourseNames { get; set; } = [];
+    public int QuestionCount { get; set; }
+}
+
 internal sealed class CacheEntry
 {
     public string Key { get; set; } = string.Empty;
     public string ExamId { get; set; } = string.Empty;
+    public string? ExamName { get; set; }
     public int CourseId { get; set; }
+    public string? CourseName { get; set; }
     public string PaperId { get; set; } = string.Empty;
     public string Number { get; set; } = string.Empty;
     public string QuestionId { get; set; } = string.Empty;

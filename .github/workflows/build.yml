@@ -175,8 +175,8 @@ jobs:
       - name: 创建并发布 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (github.event.inputs.tag != '' && github.event.inputs.tag || format('v0.1.0-build.{0}', github.run_number)) }}
-          name: Dongnipp ${{ github.ref_type == 'tag' && github.ref_name || format('v0.1.0-build.{0}', github.run_number) }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag || format('v0.1.0-build.{0}', github.run_number) }}
+          name: Dongnipp ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag || format('v0.1.0-build.{0}', github.run_number) }}
           target_commitish: ${{ github.sha }}
           files: |
             release-assets/**

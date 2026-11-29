@@ -1,6 +1,6 @@
 # Dongnipp（LCX.Dongnipp）自动打包工作流
-# 触发：推送到默认/开发分支、打 v* 标签、手动运行。
-# 产物：多 RID 自包含 CLI、SDK NuGet 包、源码压缩包；标签提交可自动归档到 GitHub Release。
+# 触发：推送到默认/开发分支、打 v* 标签、手动运行（可勾选发布 Release）。
+# 产物：多 RID 自包含 CLI、SDK NuGet 包、源码压缩包；触发器可归档到 GitHub Release。
 # 署名：刘晨翔（LCX）
 name: build-release
 
@@ -13,6 +13,15 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release:
+        description: 是否创建 GitHub Release
+        type: boolean
+        default: false
+      tag:
+        description: Release 标签（留空则自动生成 v0.1.0-build.<运行号>）
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -141,7 +150,7 @@ jobs:
       - publish-cli
       - pack-sdk
       - pack-source
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.event.inputs.release == 'true')
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
@@ -169,6 +178,9 @@ jobs:
       - name: 创建并发布 Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || (github.event.inputs.tag != '' && github.event.inputs.tag || format('v0.1.0-build.{0}', github.run_number)) }}
+          name: Dongnipp ${{ github.ref_type == 'tag' && github.ref_name || format('v0.1.0-build.{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
           files: |
             release-assets/**
           generate_release_notes: true

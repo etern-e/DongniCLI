@@ -248,7 +248,8 @@ internal sealed class StudentApi
     /// 单题完整内容：材料题干 + 各小题题干/选项/标准答案/解析。
     /// 这是「错题本」最有价值的数据：学生能看到原题、正确答案和讲解。
     /// </summary>
-    public async Task<QuestionDetail> GetQuestionDetailAsync(string examId, int courseId, string paperId, QuestionItem item)
+    public async Task<QuestionDetail> GetQuestionDetailAsync(string examId, int courseId, string paperId, QuestionItem item,
+        string? examName = null, string? courseName = null)
     {
         string key = FetchCache.Key(examId, courseId, paperId, item.Number);
 
@@ -263,7 +264,7 @@ internal sealed class StudentApi
             if (FetchCache.TryGetByStem(examId, courseId, cached.StemHtml, out QuestionDetail richer) &&
                 richer.SubQuestions.Sum(s => s.OptionsHtml.Count) > options)
             {
-                FetchCache.Put(key, examId, courseId, paperId, item.Number, item.QuestionId, richer);
+                FetchCache.Put(key, examId, courseId, paperId, item.Number, item.QuestionId, richer, examName, courseName);
                 return richer;
             }
 
@@ -272,7 +273,7 @@ internal sealed class StudentApi
 
         if (FetchCache.TryGetByQuestionId(examId, courseId, item.QuestionId, out QuestionDetail relocated))
         {
-            FetchCache.Put(key, examId, courseId, paperId, item.Number, item.QuestionId, relocated);
+            FetchCache.Put(key, examId, courseId, paperId, item.Number, item.QuestionId, relocated, examName, courseName);
             return relocated;
         }
 
@@ -289,7 +290,7 @@ internal sealed class StudentApi
                     last = await FetchDetailOnceAsync(examId, courseId, paperId, item);
                     if (!string.IsNullOrWhiteSpace(last.StemHtml) || last.SubQuestions.Count > 0)
                     {
-                        FetchCache.Put(key, examId, courseId, paperId, item.Number, item.QuestionId, last);
+                        FetchCache.Put(key, examId, courseId, paperId, item.Number, item.QuestionId, last, examName, courseName);
                         FetchPacer.RecordSuccess();
                         return last;
                     }

@@ -22,43 +22,67 @@ internal static class PaperCommand
         DongnippSDK.DongniUser user = session.ToUser();
         Commands.Errors.Clear();
 
-        DongnippSDK.DongniRole[] roles = await user.ListRole();
-        if (roles.Length == 0)
+        DongnippSDK.DongniRole role;
+        DongnippSDK.DongniExam exam;
+        List<DongnippSDK.DongniCourse> courses;
+        bool offline = false;
+        List<WrongRow> offlineRows = [];
+        List<string> warnings = [];
+
+        try
         {
-            Ui.Error("没有获取到角色。令牌可能已失效。");
-            Commands.PrintErrors();
-            return 1;
+            DongnippSDK.DongniRole[] roles = await user.ListRole();
+            if (roles.Length == 0)
+            {
+                throw new DongnippSDK.APIException("没有获取到角色。令牌可能已失效。");
+            }
+
+            role = Commands.PickRole(roles, options.Get("role") ?? session.SelectedRoleSort);
+
+            DongnippSDK.DongniExam[] exams = await role.GetLatest();
+            if (exams.Length == 0)
+            {
+                exams = await role.GetList();
+            }
+
+            if (exams.Length == 0)
+            {
+                throw new DongnippSDK.APIException("没有获取到考试记录。");
+            }
+
+            DongnippSDK.DongniExam? selected = Commands.SelectExam(exams, options.Get("exam"));
+            if (selected is null)
+            {
+                throw new DongnippSDK.APIException("没有找到匹配的考试。");
+            }
+
+            exam = selected;
+            courses = (await role.GetCoursesList()).ToList();
+
+            if (courses.Count == 0)
+            {
+                throw new DongnippSDK.APIException("没有获取到科目列表。");
+            }
         }
-
-        DongnippSDK.DongniRole role = Commands.PickRole(roles, options.Get("role") ?? session.SelectedRoleSort);
-
-        DongnippSDK.DongniExam[] exams = await role.GetLatest();
-        if (exams.Length == 0)
+        catch (Exception ex)
         {
-            exams = await role.GetList();
-        }
+            if (!OfflineMenu.TrySelectCachedExam(Commands.Explain(ex.Message), out CachedExamSummary? cached) || cached is null)
+            {
+                Ui.Error($"联网失败：{Commands.Explain(ex.Message)}");
+                Commands.PrintErrors();
+                return 1;
+            }
 
-        if (exams.Length == 0)
-        {
-            Ui.Error("没有获取到考试记录。");
-            Commands.PrintErrors();
-            return 1;
-        }
-
-        DongnippSDK.DongniExam? selected = Commands.SelectExam(exams, options.Get("exam"));
-        if (selected is null)
-        {
-            Ui.Error("没有找到匹配的考试。");
-            return 1;
-        }
-
-        DongnippSDK.DongniExam exam = selected;
-        List<DongnippSDK.DongniCourse> courses = (await role.GetCoursesList()).ToList();
-
-        if (courses.Count == 0)
-        {
-            Ui.Error("没有获取到科目列表。");
-            return 1;
+            offline = true;
+            role = new DongnippSDK.DongniRole(
+                null!, session.SelectedRoleSort, "", "", "", "", session.UserId, "", "", "", session.NickName, "1");
+            exam = new DongnippSDK.DongniExam(role, cached.ExamId, cached.ExamName, "", "", "");
+            offlineRows = FetchCache.BuildOfflineRows(cached.ExamId);
+            courses = offlineRows
+                .GroupBy(r => r.CourseId)
+                .Select(g => new DongnippSDK.DongniCourse(g.Key, g.First().Course))
+                .ToList();
+            warnings.Add("离线模式：题目清单与得分接口不可用，原卷/答案仅复用本地缓存的题干、答案与解析。");
         }
 
         string? courseSpec = options.Get("course");
@@ -104,94 +128,106 @@ internal static class PaperCommand
 
         bool bareAnswers = (options.Get("bare-answers") ?? string.Empty) is "true" or "1" or "yes";
         int exported = 0;
-        List<string> warnings = [];
 
         foreach (DongnippSDK.DongniCourse course in courses)
         {
             try
             {
-                List<QuestionItem> items = await api.GetQuestionAnalysisAsync(exam.ExamId, course.CourseId);
-                if (items.Count == 0)
+                List<WrongRow> rows;
+
+                if (offline)
                 {
-                    warnings.Add($"{course.CourseName}：没有查到逐题数据，已跳过。");
-                    continue;
+                    rows = offlineRows
+                        .Where(r => r.CourseId == course.CourseId)
+                        .OrderBy(NumberKey)
+                        .ThenBy(r => r.Number, StringComparer.Ordinal)
+                        .ToList();
                 }
-
-                items = items
-                    .OrderBy(NumberKey)
-                    .ThenBy(i => i.Number, StringComparer.Ordinal)
-                    .ToList();
-
-                string paperId = items.FirstOrDefault(i => !string.IsNullOrEmpty(i.PaperId))?.PaperId ?? string.Empty;
-                Dictionary<string, string> answers = paperId.Length > 0
-                    ? await api.GetStandardAnswersAsync(exam.ExamId, course.CourseId, paperId)
-                    : [];
-
-                List<WrongRow> rows = [];
-
-                Ui.Detail($"正在抓取{course.CourseName}原题（共 {items.Count} 题，串行限速 {FetchPacer.IntervalMs}ms，失败自动重试）…");
-
-                using SemaphoreSlim gate = new(4);
-                await Task.WhenAll(items.Select(async item =>
+                else
                 {
-                    string correct = answers.TryGetValue(item.Number, out string? answer) ? answer : string.Empty;
-
-                    WrongRow row = new()
-                      {
-                          CourseId = course.CourseId,
-                          Course = course.CourseName,
-                          Number = item.Number,
-                          StructureNumber = item.StructureNumber,
-                          QuestionId = item.QuestionId,
-                          PaperId = item.PaperId.Length > 0 ? item.PaperId : paperId,
-                          TypeName = item.TypeName,
-                          MyAnswer = string.Empty,
-                          CorrectAnswer = correct,
-                          Score = item.Score,
-                          FullMark = item.FullMark,
-                          IsObjective = item.IsObjective,
-                          IsWrong = false
-                      };
-
-                    await gate.WaitAsync();
-                    try
+                    List<QuestionItem> items = await api.GetQuestionAnalysisAsync(exam.ExamId, course.CourseId);
+                    if (items.Count == 0)
                     {
-                        QuestionDetail detail = await api.GetQuestionDetailAsync(exam.ExamId, course.CourseId, row.PaperId, new QuestionItem
-                        {
-                            Number = item.Number,
-                            StructureNumber = item.StructureNumber,
-                            QuestionId = item.QuestionId
-                        });
+                        warnings.Add($"{course.CourseName}：没有查到逐题数据，已跳过。");
+                        continue;
+                    }
 
-                        await WrongCommand.InlineDetailImagesAsync(detail);
-                        row.Detail = detail;
-                        row.Stem = detail.StemText;
+                    items = items
+                        .OrderBy(NumberKey)
+                        .ThenBy(i => i.Number, StringComparer.Ordinal)
+                        .ToList();
 
-                        if (string.IsNullOrWhiteSpace(row.CorrectAnswer) || row.CorrectAnswer == "—")
+                    string paperId = items.FirstOrDefault(i => !string.IsNullOrEmpty(i.PaperId))?.PaperId ?? string.Empty;
+                    Dictionary<string, string> answers = paperId.Length > 0
+                        ? await api.GetStandardAnswersAsync(exam.ExamId, course.CourseId, paperId)
+                        : [];
+
+                    rows = [];
+
+                    Ui.Detail($"正在抓取{course.CourseName}原题（共 {items.Count} 题，串行限速 {FetchPacer.IntervalMs}ms，失败自动重试）…");
+
+                    using SemaphoreSlim gate = new(4);
+                    await Task.WhenAll(items.Select(async item =>
+                    {
+                        string correct = answers.TryGetValue(item.Number, out string? answer) ? answer : string.Empty;
+
+                        WrongRow row = new()
+                          {
+                              CourseId = course.CourseId,
+                              Course = course.CourseName,
+                              Number = item.Number,
+                              StructureNumber = item.StructureNumber,
+                              QuestionId = item.QuestionId,
+                              PaperId = item.PaperId.Length > 0 ? item.PaperId : paperId,
+                              TypeName = item.TypeName,
+                              MyAnswer = string.Empty,
+                              CorrectAnswer = correct,
+                              Score = item.Score,
+                              FullMark = item.FullMark,
+                              IsObjective = item.IsObjective,
+                              IsWrong = false
+                          };
+
+                        await gate.WaitAsync();
+                        try
                         {
-                            row.CorrectAnswer = detail.AnswerSummary;
+                            QuestionDetail detail = await api.GetQuestionDetailAsync(exam.ExamId, course.CourseId, row.PaperId, new QuestionItem
+                            {
+                                Number = item.Number,
+                                StructureNumber = item.StructureNumber,
+                                QuestionId = item.QuestionId
+                            }, exam.ExamName, course.CourseName);
+
+                            await WrongCommand.InlineDetailImagesAsync(detail);
+                            row.Detail = detail;
+                            row.Stem = detail.StemText;
+
+                            if (string.IsNullOrWhiteSpace(row.CorrectAnswer) || row.CorrectAnswer == "—")
+                            {
+                                row.CorrectAnswer = detail.AnswerSummary;
+                            }
                         }
-                    }
-                    catch (Exception ex)
-                    {
-                        row.Stem = "（题干获取失败：" + Commands.Explain(ex.Message) + "）";
-                        warnings.Add($"{course.CourseName} 第 {DisplayNumber(row)} 题：题干获取失败。");
-                    }
-                    finally
-                    {
-                        gate.Release();
-                    }
+                        catch (Exception ex)
+                        {
+                            row.Stem = "（题干获取失败：" + Commands.Explain(ex.Message) + "）";
+                            warnings.Add($"{course.CourseName} 第 {DisplayNumber(row)} 题：题干获取失败。");
+                        }
+                        finally
+                        {
+                            gate.Release();
+                        }
 
-                    lock (rows)
-                    {
-                        rows.Add(row);
-                    }
-                }));
+                        lock (rows)
+                        {
+                            rows.Add(row);
+                        }
+                    }));
 
-                rows = rows
-                    .OrderBy(NumberKey)
-                    .ThenBy(r => r.Number, StringComparer.Ordinal)
-                    .ToList();
+                    rows = rows
+                        .OrderBy(NumberKey)
+                        .ThenBy(r => r.Number, StringComparer.Ordinal)
+                        .ToList();
+                }
 
                 int contentCount = rows.Count(r => r.Detail is not null &&
                     (!string.IsNullOrWhiteSpace(r.Detail.StemHtml) || r.Detail.SubQuestions.Count > 0));

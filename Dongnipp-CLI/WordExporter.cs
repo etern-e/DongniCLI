@@ -784,7 +784,7 @@ internal static class WordExporter
 
             if (lines[i].Length > 0)
             {
-                paragraph.Append(Run(lines[i], size, bold: bold, color: color));
+                AppendMathLine(paragraph, lines[i], size, bold, color);
             }
         }
     }
@@ -896,7 +896,7 @@ internal static class WordExporter
         return paragraph;
     }
 
-    private static W.Run Run(string text, int size, bool bold = false, string font = "宋体", string? color = null)
+    private static W.Run Run(string text, int size, bool bold = false, string font = "宋体", string? color = null, bool italic = false)
     {
         W.RunProperties properties = new()
         {
@@ -910,6 +910,11 @@ internal static class WordExporter
             properties.Append(new W.Bold());
         }
 
+        if (italic)
+        {
+            properties.Append(new W.Italic());
+        }
+
         if (color is not null)
         {
             properties.Append(new W.Color { Val = color });
@@ -917,6 +922,70 @@ internal static class WordExporter
 
         W.Text runText = new(text) { Space = SpaceProcessingModeValues.Preserve };
         return new W.Run(properties, runText);
+    }
+
+
+    private static readonly Regex MathTokenPattern = new(
+        @"[A-Za-z0-9α-ωΑ-Ω₀-₉+\-=×÷()（）_^.,:;]+",
+        RegexOptions.Compiled);
+
+    private static readonly Regex MathContextPattern = new(
+        @"[0-9+\-=×÷()（）_^.,:;₀-₉]",
+        RegexOptions.Compiled);
+
+    private static readonly Regex VariablePattern = new(
+        @"(?<![A-Za-z])([a-zα-ω])(?![A-Za-z])",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// 普通文字里只把数学上下文（含数字、运算符、括号、下标）中的独立字母按变量斜体；
+    /// 数字、运算符、括号保持正体，英文单词与冠词不做斜体。
+    /// </summary>
+    private static void AppendMathLine(W.Paragraph paragraph, string line, int size, bool bold, string? color)
+    {
+        int cursor = 0;
+
+        foreach (Match token in MathTokenPattern.Matches(line))
+        {
+            if (token.Index > cursor)
+            {
+                paragraph.Append(Run(line[cursor..token.Index], size, bold: bold, color: color));
+            }
+
+            string value = token.Value;
+
+            if (!MathContextPattern.IsMatch(value))
+            {
+                paragraph.Append(Run(value, size, bold: bold, color: color));
+            }
+            else
+            {
+                int vc = 0;
+
+                foreach (Match variable in VariablePattern.Matches(value))
+                {
+                    if (variable.Index > vc)
+                    {
+                        paragraph.Append(Run(value[vc..variable.Index], size, bold: bold, color: color));
+                    }
+
+                    paragraph.Append(Run(variable.Value, size, bold: bold, color: color, italic: true));
+                    vc = variable.Index + variable.Length;
+                }
+
+                if (vc < value.Length)
+                {
+                    paragraph.Append(Run(value[vc..], size, bold: bold, color: color));
+                }
+            }
+
+            cursor = token.Index + value.Length;
+        }
+
+        if (cursor < line.Length)
+        {
+            paragraph.Append(Run(line[cursor..], size, bold: bold, color: color));
+        }
     }
 
     /// <summary>完形、阅读等小题选项多为单词：四个选项用制表位排成一行，省一半版面。</summary>

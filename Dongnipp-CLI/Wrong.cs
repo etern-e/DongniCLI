@@ -32,124 +32,147 @@ internal static class WrongCommand
         DongnippSDK.DongniUser user = session.ToUser();
         Commands.Errors.Clear();
 
-        DongnippSDK.DongniRole[] roles = await user.ListRole();
-        if (roles.Length == 0)
-        {
-            Ui.Error("没有获取到角色。令牌可能已失效。");
-            Commands.PrintErrors();
-            return 1;
-        }
-
-        DongnippSDK.DongniRole role = Commands.PickRole(roles, options.Get("role") ?? session.SelectedRoleSort);
-
-        DongnippSDK.DongniExam[] exams = await role.GetLatest();
-        if (exams.Length == 0)
-        {
-            exams = await role.GetList();
-        }
-
-        if (exams.Length == 0)
-        {
-            Ui.Error("没有获取到考试记录。");
-            Commands.PrintErrors();
-            return 1;
-        }
-
-        DongnippSDK.DongniExam? selected = Commands.SelectExam(exams, options.Get("exam"));
-        if (selected is null)
-        {
-            Ui.Error("没有找到匹配的考试。");
-            return 1;
-        }
-
-        DongnippSDK.DongniExam exam = selected;
-
-        List<DongnippSDK.DongniCourse> courses = (await role.GetCoursesList()).ToList();
-        string? courseSpec = options.Get("course");
-
-        if (!string.IsNullOrWhiteSpace(courseSpec) && !courseSpec.Equals("all", StringComparison.OrdinalIgnoreCase))
-        {
-            List<string> specs = courseSpec
-                .Split([',', '，', '、'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToList();
-
-            List<DongnippSDK.DongniCourse> picked = [];
-
-            foreach (string spec in specs)
-            {
-                IEnumerable<DongnippSDK.DongniCourse> matches = int.TryParse(spec, out int courseId)
-                    ? courses.Where(c => c.CourseId == courseId)
-                    : courses.Where(c => c.CourseName.Contains(spec, StringComparison.OrdinalIgnoreCase));
-
-                foreach (DongnippSDK.DongniCourse course in matches)
-                {
-                    if (!picked.Any(c => c.CourseId == course.CourseId))
-                    {
-                        picked.Add(course);
-                    }
-                }
-            }
-
-            if (picked.Count == 0)
-            {
-                Ui.Error($"没有匹配的科目：{courseSpec}（可用：{string.Join('、', courses.Select(c => c.CourseName))}）");
-                return 1;
-            }
-
-            courses = picked;
-        }
-
-        StudentApi api = new(user, role);
-        List<WrongRow> rows = [];
+        DongnippSDK.DongniRole role;
+        DongnippSDK.DongniExam exam;
+        List<DongnippSDK.DongniCourse> courses;
+        List<WrongRow> rows;
+        bool offline = false;
         List<string> warnings = [];
         bool book = options.Has("book");
         bool showAll = options.Has("all") || book;
 
-        foreach (DongnippSDK.DongniCourse course in courses)
+        try
         {
-            try
+            DongnippSDK.DongniRole[] roles = await user.ListRole();
+            if (roles.Length == 0)
             {
-                List<QuestionItem> items = await api.GetQuestionAnalysisAsync(exam.ExamId, course.CourseId);
-                if (items.Count == 0) continue;
-
-                string paperId = items.FirstOrDefault(i => !string.IsNullOrEmpty(i.PaperId))?.PaperId ?? string.Empty;
-                Dictionary<string, string> answers = paperId.Length > 0
-                    ? await api.GetStandardAnswersAsync(exam.ExamId, course.CourseId, paperId)
-                    : [];
-
-                foreach (QuestionItem item in items)
-                {
-                    string correct = answers.TryGetValue(item.Number, out string? answer) ? answer : string.Empty;
-                    bool wrong = item.Score < item.FullMark;
-
-                    if (item.IsObjective && correct.Length > 0)
-                    {
-                        wrong |= Normalize(item.MyAnswer) != Normalize(correct);
-                    }
-
-                    if (!showAll && !wrong) continue;
-
-                    rows.Add(new WrongRow
-                    {
-                        CourseId = course.CourseId,
-                        Course = course.CourseName,
-                        Number = item.Number,
-                        StructureNumber = item.StructureNumber,
-                        QuestionId = item.QuestionId,
-                        PaperId = paperId,
-                        TypeName = item.TypeName,
-                        MyAnswer = item.MyAnswer,
-                        CorrectAnswer = correct,
-                        Score = item.Score,
-                        FullMark = item.FullMark,
-                        IsObjective = item.IsObjective,
-                        IsWrong = wrong
-                    });
-                }
+                throw new DongnippSDK.APIException("没有获取到角色。令牌可能已失效。");
             }
-            catch (Exception ex)
+
+            role = Commands.PickRole(roles, options.Get("role") ?? session.SelectedRoleSort);
+
+            DongnippSDK.DongniExam[] exams = await role.GetLatest();
+            if (exams.Length == 0)
             {
-                warnings.Add($"{course.CourseName}：{Commands.Explain(ex.Message)}");
+                exams = await role.GetList();
+            }
+
+            if (exams.Length == 0)
+            {
+                throw new DongnippSDK.APIException("没有获取到考试记录。");
+            }
+
+            DongnippSDK.DongniExam? selected = Commands.SelectExam(exams, options.Get("exam"));
+            if (selected is null)
+            {
+                throw new DongnippSDK.APIException("没有找到匹配的考试。");
+            }
+
+            exam = selected;
+            courses = (await role.GetCoursesList()).ToList();
+            string? courseSpec = options.Get("course");
+
+            if (!string.IsNullOrWhiteSpace(courseSpec) && !courseSpec.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                List<string> specs = courseSpec
+                    .Split([',', '，', '、'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .ToList();
+
+                List<DongnippSDK.DongniCourse> picked = [];
+
+                foreach (string spec in specs)
+                {
+                    IEnumerable<DongnippSDK.DongniCourse> matches = int.TryParse(spec, out int courseId)
+                        ? courses.Where(c => c.CourseId == courseId)
+                        : courses.Where(c => c.CourseName.Contains(spec, StringComparison.OrdinalIgnoreCase));
+
+                    foreach (DongnippSDK.DongniCourse course in matches)
+                    {
+                        if (!picked.Any(c => c.CourseId == course.CourseId))
+                        {
+                            picked.Add(course);
+                        }
+                    }
+                }
+
+                if (picked.Count == 0)
+                {
+                    throw new DongnippSDK.APIException($"没有匹配的科目：{courseSpec}（可用：{string.Join('、', courses.Select(c => c.CourseName))}）");
+                }
+
+                courses = picked;
+            }
+
+            rows = [];
+        }
+        catch (Exception ex)
+        {
+            if (!OfflineMenu.TrySelectCachedExam(Commands.Explain(ex.Message), out CachedExamSummary? cached) || cached is null)
+            {
+                Ui.Error($"联网失败：{Commands.Explain(ex.Message)}");
+                Commands.PrintErrors();
+                return 1;
+            }
+
+            offline = true;
+            role = new DongnippSDK.DongniRole(
+                null!, session.SelectedRoleSort, "", "", "", "", session.UserId, "", "", "", session.NickName, "1");
+            exam = new DongnippSDK.DongniExam(role, cached.ExamId, cached.ExamName, "", "", "");
+            courses = [];
+            rows = FetchCache.BuildOfflineRows(cached.ExamId);
+            warnings.Add("离线模式：作答、得分与知识点接口不可用，以下内容仅复用本地缓存的题干、答案与解析。");
+        }
+
+        StudentApi api = new(user, role);
+
+        if (!offline)
+        {
+            foreach (DongnippSDK.DongniCourse course in courses)
+            {
+                try
+                {
+                    List<QuestionItem> items = await api.GetQuestionAnalysisAsync(exam.ExamId, course.CourseId);
+                    if (items.Count == 0) continue;
+
+                    string paperId = items.FirstOrDefault(i => !string.IsNullOrEmpty(i.PaperId))?.PaperId ?? string.Empty;
+                    Dictionary<string, string> answers = paperId.Length > 0
+                        ? await api.GetStandardAnswersAsync(exam.ExamId, course.CourseId, paperId)
+                        : [];
+
+                    foreach (QuestionItem item in items)
+                    {
+                        string correct = answers.TryGetValue(item.Number, out string? answer) ? answer : string.Empty;
+                        bool wrong = item.Score < item.FullMark;
+
+                        if (item.IsObjective && correct.Length > 0)
+                        {
+                            wrong |= Normalize(item.MyAnswer) != Normalize(correct);
+                        }
+
+                        if (!showAll && !wrong) continue;
+
+                        rows.Add(new WrongRow
+                        {
+                            CourseId = course.CourseId,
+                            Course = course.CourseName,
+                            Number = item.Number,
+                            StructureNumber = item.StructureNumber,
+                            QuestionId = item.QuestionId,
+                            PaperId = paperId,
+                            TypeName = item.TypeName,
+                            MyAnswer = item.MyAnswer,
+                            CorrectAnswer = correct,
+                            Score = item.Score,
+                            FullMark = item.FullMark,
+                            IsObjective = item.IsObjective,
+                            IsWrong = wrong
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    warnings.Add($"{course.CourseName}：{Commands.Explain(ex.Message)}");
+                }
             }
         }
 
@@ -176,6 +199,8 @@ internal static class WrongCommand
 
         foreach (IGrouping<int, WrongRow> group in rows.GroupBy(r => r.CourseId))
         {
+            if (offline) continue;
+
             string paperId = group.First().PaperId;
             if (string.IsNullOrEmpty(paperId)) continue;
 
@@ -197,7 +222,7 @@ internal static class WrongCommand
             }
         }
 
-        if (options.Has("detail") || format is "docx" or "html")
+        if (!offline && (options.Has("detail") || format is "docx" or "html"))
         {
             int budget = options.GetInt("limit", 1, 1000) ?? int.MaxValue;
             // 习题集需要收录全部题目；错题本只抓错题的题干。
@@ -216,7 +241,7 @@ internal static class WrongCommand
                         Number = row.Number,
                         StructureNumber = row.StructureNumber,
                         QuestionId = row.QuestionId
-                    });
+                    }, exam.ExamName, row.Course);
 
                     await InlineDetailImagesAsync(detail);
 
@@ -1005,7 +1030,7 @@ html:not([data-theme="light"]) .note .rich,html[data-theme="dark"] .note .rich{c
 
         builder.AppendLine("<button class=\"rail-toggle\" id=\"railToggle\" aria-controls=\"rail\" aria-expanded=\"false\">目录</button>");
         builder.AppendLine("<div class=\"scrim\" id=\"scrim\"></div>");
-        builder.AppendLine("<div class=\"a4dlg\" id=\"a4dlg\" hidden><div class=\"a4dlg-card\"><h3>生成 A4 文档</h3><label class=\"a4dlg-row\">版式<select id=\"a4cols\"><option value=\"1\">单栏（通栏）</option><option value=\"2\">双栏（省纸）</option></select></label><label class=\"a4dlg-row\">卷型<select id=\"a4kind\"><option value=\"practice\">练习卷（无答案）</option><option value=\"answer\">答案与解析卷</option></select></label><div class=\"a4dlg-actions\"><button class=\"b-ghost\" id=\"a4cancel\" type=\"button\">取消</button><button class=\"b-primary\" id=\"a4ok\" type=\"button\">生成</button></div></div></div>");
+        builder.AppendLine("<div class=\"a4dlg\" id=\"a4dlg\" hidden><div class=\"a4dlg-card\"><h3>生成 A4 文档</h3><label class=\"a4dlg-row\">版式<select id=\"a4cols\"><option value=\"1\">单栏（通栏）</option><option value=\"2\">双栏（省纸）</option></select></label><label class=\"a4dlg-row\">卷型<select id=\"a4kind\"><option value=\"practice\">练习卷（无答案）</option><option value=\"answer\">答案与解析卷</option></select></label><label class=\"a4dlg-row\">打印字体<select id=\"a4font\"><option value=\"serif\">宋体 / 衬线</option><option value=\"hei\">黑体 / 无衬线</option><option value=\"kai\">楷体</option><option value=\"fang\">仿宋</option><option value=\"yahei\">微软雅黑</option></select></label><label class=\"a4dlg-row\">打印字号<select id=\"a4size\"><option value=\"9\">9 pt（紧凑）</option><option value=\"10\" selected>10 pt（默认）</option><option value=\"11\">11 pt（清晰）</option><option value=\"12\">12 pt（宽松）</option></select></label><div class=\"a4dlg-actions\"><button class=\"b-ghost\" id=\"a4cancel\" type=\"button\">取消</button><button class=\"b-primary\" id=\"a4ok\" type=\"button\">生成</button></div></div></div>");
         builder.AppendLine("<div class=\"basket\" id=\"basket\" hidden><span class=\"b-label\"><b id=\"basketCount\">0</b> 题已选</span><button class=\"b-primary\" id=\"basketBuild\" type=\"button\">生成 A4 卷</button><button class=\"b-ghost\" id=\"basketClear\" type=\"button\">清空</button></div>");
 
         builder.AppendLine("""
@@ -1134,7 +1159,7 @@ html:not([data-theme="light"]) .note .rich,html[data-theme="dark"] .note .rich{c
 
   const paperCss = `
 @page{size:A4;margin:14mm 12mm}
-body{font-family:serif;font-size:10pt;line-height:1.7;color:#111;margin:0}
+body{font-family:var(--pf,serif);font-size:var(--ps,10pt);line-height:1.7;color:#111;margin:0}
 .bar{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;gap:10px;background:#f5f5f7;padding:8px 14px;font-family:-apple-system,"PingFang SC",sans-serif;font-size:12px;border-bottom:1px solid #ddd}
 .bar button{background:#0071e3;color:#fff;border:0;border-radius:8px;padding:6px 14px;font-size:13px;cursor:pointer}
 .page{padding:0 4mm}
@@ -1153,7 +1178,7 @@ body{font-family:serif;font-size:10pt;line-height:1.7;color:#111;margin:0}
 .pq-head{display:flex;gap:8px;font-size:10.5pt}
 .pq-no{font-weight:600;min-width:1.6em}
 .pq-score{color:#333}
-.pq-body .rich{font-size:10.5pt;line-height:1.9}
+.pq-body .rich{font-size:calc(var(--ps,10pt) * 1.05);line-height:1.9}
 .pq-body .rich p{text-indent:0;margin:.2em 0}
 .pq-body .rich img{max-width:100%;max-height:48mm;width:auto;height:auto;display:block;margin:3px auto}
 @media print{.pq-body .rich img{max-height:44mm}.cols2 .pq-body .rich img{max-height:36mm}}
@@ -1162,7 +1187,7 @@ body{font-family:serif;font-size:10pt;line-height:1.7;color:#111;margin:0}
 .pq-body .option p{display:inline;text-indent:0;margin:0}
 .pq-space{height:24mm;border-bottom:1px dashed #c7c7c7;margin:2mm 0 0}
 .paper-foot{margin-top:8mm;padding-top:4mm;border-top:1px solid #ddd;font-size:8.5pt;color:#666;text-align:center}
-@media print{.noprint{display:none}.page{padding:0}body{font-family:serif}}
+@media print{.noprint{display:none}.page{padding:0}body{font-family:var(--pf,serif)}}
 `;
 
   // 直接复用主页面已排版好的公式（mjx-container）与 MathJax 样式，打印时不依赖网络。
@@ -1176,6 +1201,14 @@ body{font-family:serif;font-size:10pt;line-height:1.7;color:#111;margin:0}
     return css;
   };
 
+  const fontCss = (key) => ({
+    serif: 'serif',
+    hei: '"SimHei","Heiti SC","Microsoft YaHei",sans-serif',
+    kai: '"KaiTi","STKaiti",serif',
+    fang: '"FangSong","STFangsong",serif',
+    yahei: '"Microsoft YaHei","PingFang SC",sans-serif'
+  })[key] || 'serif';
+
   const markShort = (root) => {
     root.querySelectorAll('.options').forEach((opts) => {
       const items = [...opts.querySelectorAll('.option')];
@@ -1185,7 +1218,7 @@ body{font-family:serif;font-size:10pt;line-height:1.7;color:#111;margin:0}
     });
   };
 
-  const build = (columns, answers) => {
+  const build = (columns, answers, fontKey, sizePt) => {
     const picked = checks.filter(c => c.checked)
       .map(c => ({ el: c.closest('.q'), course: c.dataset.course, type: c.dataset.type || '' }))
       .filter(x => x.el);
@@ -1233,6 +1266,7 @@ body{font-family:serif;font-size:10pt;line-height:1.7;color:#111;margin:0}
     const paperCssFix = columns === 2 ? '.cols2{column-count:2}' : '';
     const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>' + esc(title) + (answers ? ' · 答案与解析卷' : ' · A4 练习卷') + '</title>' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<style>:root{--pf:' + fontCss(fontKey) + ';--ps:' + sizePt + 'pt}</style>' +
       '<style>' + paperCss + mathCss() + paperCssFix + '</style>' +
       '</head><body>' +
       '<div class="bar noprint"><span>共 ' + no + ' 题 · ' + (answers ? '答案与解析卷' : 'A4 练习卷') + ' · ' + (columns === 2 ? '双栏' : '单栏') + '</span><button onclick="window.print()">打印 / 导出 PDF</button></div>' +
@@ -1258,7 +1292,10 @@ body{font-family:serif;font-size:10pt;line-height:1.7;color:#111;margin:0}
   document.getElementById('a4ok')?.addEventListener('click', () => {
     const dlg = document.getElementById('a4dlg');
     if (dlg) dlg.hidden = true;
-    build(Number(document.getElementById('a4cols')?.value || 1), (document.getElementById('a4kind')?.value || 'practice') === 'answer');
+    build(Number(document.getElementById('a4cols')?.value || 1),
+      (document.getElementById('a4kind')?.value || 'practice') === 'answer',
+      document.getElementById('a4font')?.value || 'serif',
+      document.getElementById('a4size')?.value || '10');
   });
   markShort(document);
   sync();

@@ -4,7 +4,6 @@
 
 版本：0.1.0（初始版本）
 
-特别鸣谢： https://github.com/Aunt-Studio/Dongnipp
 ## 功能概览
 
 - 登录平台、查看学生/家长角色、切换角色；
@@ -13,7 +12,7 @@
 - 对照“我的答案 / 标准答案”生成错题本，支持 HTML 与 Word；
 - 生成收录全部题目的习题集 HTML，错题单独标记；
 - 按学科还原原卷与参考答案 Word，含小题分组、选项排版与内嵌配图；
-- 题目缓存、断点续传、失败自动重试、备份导入导出；
+- 题目缓存、断点续传、失败自动重试、备份导入导出；联网失败时可选择本地缓存考试离线排版；
 - 题干配图本地下载并内嵌；LaTeX 公式在 Word 中转为可编辑的原生公式（OMML）。
 
 ## 仓库结构
@@ -70,6 +69,15 @@ powershell -ExecutionPolicy Bypass -File .\build-exe.ps1
 dotnet run --project Dongnipp-CLI/Dongnipp.CLI.csproj
 ```
 
+## 持续打包（GitHub Actions）
+
+工作流位于 `.github/workflows/build.yml`：
+
+- 推送到 `main`、`master` 或 `feat/**` 分支，或手动运行时自动恢复依赖、编译并打包；
+- CLI 产物矩阵：`win-x64`、`linux-x64`、`osx-arm64` 自包含包；
+- 同时生成 SDK NuGet 包与排除 `bin/obj/dist/.git` 的源码压缩包；
+- 推送 `v*` 标签时，把上述产物归档到对应 GitHub Release。
+
 ## 作为 SDK 引用
 
 SDK 封装了登录、角色、考试、成绩与题目明细等基础能力，可在自己的 .NET 项目中复用缓存、聚合与渲染逻辑之外的数据层。
@@ -92,6 +100,6 @@ Console.WriteLine($"你好，{user.NickName}");
 
 本项目采用 [MIT License](LICENSE.txt)。
 
-Copyright © 2026 eternlty）
+Copyright © 2026 刘晨翔（LCX）
 
-项目署名：eternlty
+项目署名：LCX（刘晨翔）

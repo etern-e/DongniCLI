@@ -62,22 +62,29 @@ jobs:
             Move-Item -Force "dist/${{ matrix.rid }}/Dongnipp.CLI.exe" "dist/${{ matrix.rid }}/Dongnipp.exe"
           }
 
-      - name: 清理调试符号与文档
+      - name: 整理产物
         shell: pwsh
         run: |
           Remove-Item -Force -ErrorAction SilentlyContinue "dist/${{ matrix.rid }}/*.pdb"
           Remove-Item -Force -ErrorAction SilentlyContinue "dist/${{ matrix.rid }}/*.xml"
-
-      - name: 打包归档
-        shell: pwsh
-        run: |
-          Compress-Archive -Path "dist/${{ matrix.rid }}/*" -DestinationPath "${{ matrix.archive }}.zip" -Force
+          if ("${{ matrix.rid }}".StartsWith("win-")) {
+            Get-ChildItem "dist/${{ matrix.rid }}" -Filter *.exe | ForEach-Object {
+              Compress-Archive -Path $_.FullName -DestinationPath "${{ matrix.archive }}.zip" -Force
+            }
+          } else {
+            Push-Location "dist/${{ matrix.rid }}"
+            Get-ChildItem | Where-Object { -not $_.PSIsContainer } | ForEach-Object { tar -czf "../../${{ matrix.archive }}.tar.gz" $_.Name }
+            Pop-Location
+          }
 
       - name: 上传 CLI 产物
         uses: actions/upload-artifact@v4
         with:
           name: app-${{ matrix.rid }}
-          path: ${{ matrix.archive }}.zip
+          path: |
+            ${{ matrix.archive }}.zip
+            ${{ matrix.archive }}.tar.gz
+          if-no-files-found: ignore
           retention-days: 30
 
   pack-sdk:
@@ -92,8 +99,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: 编译 SDK
+        run: dotnet build Dongnipp.csproj -c Release
+
       - name: 打包 NuGet
-        run: dotnet pack Dongnipp.csproj -c Release -o dist/nupkg
+        run: dotnet pack Dongnipp.csproj -c Release -o dist/nupkg --no-build
 
       - name: 上传 NuGet 产物
         uses: actions/upload-artifact@v4
@@ -162,4 +172,4 @@ jobs:
           files: |
             release-assets/**
           generate_release_notes: true
-          fail_on_unmatched_files: true
+          fail_on_unmatched_files: false

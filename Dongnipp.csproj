@@ -1,0 +1,43 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
+    <PackageId>LCX.Dongnipp</PackageId>
+    <Title>Dongni++</Title>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
+    <Copyright>2026 © 刘晨翔（LCX）</Copyright>
+    <Version>0.1.0</Version>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>包含Dongni++ SDK 的 NuGet 包。</Description>
+    <Authors>刘晨翔（LCX）</Authors>
+    <Company>LCX</Company>
+  </PropertyGroup>
+
+  <!-- CLI 宿主（Dongnipp-CLI）拥有自己的 csproj，不能参与库项目的编译 -->
+  <ItemGroup>
+    <Compile Remove="Dongnipp-CLI\**\*.cs" />
+    <EmbeddedResource Remove="Dongnipp-CLI\**" />
+    <None Remove="Dongnipp-CLI\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
+    <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="10.0.5" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
+  </ItemGroup>
+
+  <!-- 打包时附带 README；Condition 保证即使文件缺失也不会让 pack 直接失败 -->
+  <ItemGroup>
+    <None Update="README.md" Pack="True" PackagePath="\" Condition="Exists('README.md')" />
+    <None Update="Dongnipp-CLI\README.md" Pack="True" PackagePath="CLI\" Condition="Exists('Dongnipp-CLI\README.md')" />
+  </ItemGroup>
+
+</Project>

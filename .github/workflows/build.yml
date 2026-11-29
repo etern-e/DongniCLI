@@ -108,11 +108,8 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: 编译 SDK
-        run: dotnet build Dongnipp.csproj -c Release
-
-      - name: 打包 NuGet
-        run: dotnet pack Dongnipp.csproj -c Release -o dist/nupkg --no-build
+      - name: 编译并打包 NuGet
+        run: dotnet pack Dongnipp.csproj -c Release -o dist/nupkg -p:GeneratePackageOnBuild=false
 
       - name: 上传 NuGet 产物
         uses: actions/upload-artifact@v4
